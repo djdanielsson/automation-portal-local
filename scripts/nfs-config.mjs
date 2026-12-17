@@ -44,9 +44,17 @@ export function configureNfsNavigation(config) {
   return config;
 }
 
-export function configureMockAap(config) {
+export function configureMockAap(config, env = process.env) {
   config.ansible.rhaap.baseUrl = "${AAP_HOST_URL}";
   config.ansible.rhaap.token = "${AAP_TOKEN}";
+  if (env.NFS_MOCK_AAP_IDENTITY === "1") {
+    // Give the local Guest session the same catalog identity that mock AAP serves.
+    const username = env.AAP_MOCK_USERNAME || "user";
+    config.auth.providers.guest = {
+      ...config.auth.providers.guest,
+      userEntityRef: `user:default/${username.toLowerCase()}`,
+    };
+  }
   for (const environment of ["development", "production"]) {
     Object.assign(config.auth.providers.rhaap[environment], {
       host: "${AAP_PUBLIC_URL}",
@@ -56,6 +64,17 @@ export function configureMockAap(config) {
     });
   }
   return config;
+}
+
+export function mockAapInternalUrl(env = process.env) {
+  const configured = env.AAP_HOST_URL?.replace(/\/$/, "");
+  const localAliases = [
+    "http://host.containers.internal:8099",
+    "http://localhost:8099",
+    "http://127.0.0.1:8099",
+  ];
+  if (configured && !localAliases.includes(configured)) return "${AAP_HOST_URL}";
+  return "http://aap-mock:8099";
 }
 
 export function mockAapServiceEnvironment() {

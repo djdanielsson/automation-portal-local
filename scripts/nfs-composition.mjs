@@ -25,6 +25,10 @@ export function usesAapMock(env = process.env) {
   return !/^(0|false|no|off)$/i.test(env.AAP_MOCK ?? "1");
 }
 
+export function usesGuestSignIn(env = process.env) {
+  return usesAapMock(env) && env.NFS_MOCK_AAP_SIGN_IN !== "1";
+}
+
 export function resolveProfile(env = process.env) {
   const portalOnly = /^(1|true|yes|on)$/i.test(env.PORTAL_ONLY ?? "0");
   const profile = env.PORTAL_PROFILE || (portalOnly ? "scaffolder" : "full");
@@ -50,6 +54,16 @@ export function additionalPluginNames(env = process.env) {
 
 export function requiresApme(plugins) {
   return plugins.some(([workspace]) => workspace === "apme");
+}
+
+export function pluginSourceDir(workspace, name, env = process.env) {
+  if (workspace === "apme" && env.APME_DYNAMIC_DIR) {
+    return path.resolve(env.APME_DYNAMIC_DIR, name);
+  }
+  if (workspace !== "apme" && env.NFS_PORTAL_ARTIFACT_DIR) {
+    return path.resolve(env.NFS_PORTAL_ARTIFACT_DIR, name);
+  }
+  return path.resolve(env.PLUGIN_REPO, "workspaces", workspace, "plugins", name);
 }
 
 function contentAuthoringPlugins(repo) {
@@ -202,12 +216,16 @@ export function verifyPluginRef(env = process.env) {
 
 export function deploymentPlugins(env = process.env) {
   verifyPluginRef(env);
-  return selectPlugins(
+  const selected = selectPlugins(
     resolveProfile(env),
     additionalPluginNames(env),
     env.PLUGIN_REPO,
     { mockAap: usesAapMock(env) }
   );
+  if (!env.NFS_PORTAL_ARTIFACT_DIR) return selected;
+  // The base Portal image does not ship the optional Ansible overview.
+  return selected.filter(([workspace, name]) => name !== "backstage-rhaap" ||
+    existsSync(path.join(pluginSourceDir(workspace, name, env), "dist-dynamic/package.json")));
 }
 
 export const guestAuthProviderPackage =
@@ -227,7 +245,7 @@ export function platformEntriesFor(env = process.env) {
         "oci://quay.io/rhdh/backstage-plugin-scaffolder-backend-module-github@sha256:065d9aa11f13a0ddb25ecffe4274035c7002a822a956fb43b56f427203a859ad",
       disabled: false,
     },
-    ...(usesAapMock(env)
+    ...(usesGuestSignIn(env)
       ? [{ package: guestAuthProviderPackage, disabled: false }]
       : []),
   ];
@@ -235,9 +253,13 @@ export function platformEntriesFor(env = process.env) {
 
 export function profilePaths(profile, packed = false, env = process.env) {
   const extras = additionalPluginNames(env);
-  const selection = extras.length
+  const inputs = env.APME_DYNAMIC_DIR
+    ? [extras, path.resolve(env.APME_DYNAMIC_DIR)]
+    : extras;
+  if (env.NFS_PORTAL_ARTIFACT_DIR) inputs.push(path.resolve(env.NFS_PORTAL_ARTIFACT_DIR));
+  const selection = inputs.length
     ? `-${createHash("sha256")
-        .update(JSON.stringify(extras))
+        .update(JSON.stringify(inputs))
         .digest("hex")
         .slice(0, 12)}`
     : "";
@@ -254,6 +276,7 @@ export function profilePaths(profile, packed = false, env = process.env) {
     compose: `overlay/compose.portal.nfs${suffix}.yaml`,
     dev: `overlay/dynamic-plugins.portal.nfs${suffix}.dev.yaml`,
     packed: `overlay/dynamic-plugins.portal.nfs${suffix}.yaml`,
+    artifacts: `local-plugins/portal-nfs${env.APME_DYNAMIC_DIR || env.NFS_PORTAL_ARTIFACT_DIR ? `/apme${selection}` : ""}`,
     installed: `${installBase}${packed ? "-packed" : ""}${
       profile === "full" ? "" : `-${profile}`
     }${selection}`,

@@ -35,6 +35,7 @@ if [ "${SKIP_EXPORT:-0}" != 1 ]; then
 
   for item in $selected_plugins; do
     name="${item##*/}"
+    if [ "${item%/*}" = apme ] && [ -n "${APME_DYNAMIC_DIR:-}" ]; then continue; fi
     if [ -n "${EXPORT_PLUGINS:-}" ]; then
       case " $EXPORT_PLUGINS " in *" $name "*) ;; *) continue ;; esac
     fi
@@ -293,6 +294,10 @@ echo
 echo "Portal is ready: http://localhost:7007"
 if [ "$AAP_MOCK" = 1 ]; then
   echo "Mock AAP is ready: http://localhost:8099"
-  echo "Portal identity: choose Guest → Enter for local exploration."
+  if [ "${NFS_MOCK_AAP_SIGN_IN:-0}" = 1 ]; then
+    echo "Portal identity: sign in with mock AAP."
+  else
+    echo "Portal identity: choose Guest → Enter."
+  fi
   echo "Mock AAP API credentials: user / password (override with AAP_MOCK_USERNAME and AAP_MOCK_PASSWORD in .env)."
 fi

@@ -17,10 +17,12 @@ import {
   platformEntriesFor,
   guestAuthProviderPackage,
   verifyPluginRef,
+  pluginSourceDir,
 } from "./nfs-composition.mjs";
 import {
   configureMockAap,
   configureNfsNavigation,
+  mockAapInternalUrl,
   mockAapServiceEnvironment,
   NFS_NAVIGATION_TOP_OFFSET,
 } from "./nfs-config.mjs";
@@ -72,6 +74,31 @@ test("APME runtime follows the resolved plugin selection", () => {
   assert.equal(requiresApme([["apme", "catalog-backend-module-apme"]]), true);
 });
 
+test("APME-owned exports replace only APME workspace paths and have isolated install roots", () => {
+  const env = { PLUGIN_REPO: "/portal", APME_DYNAMIC_DIR: "/apme-exports" };
+  assert.equal(pluginSourceDir("apme", "backstage-apme", env), "/apme-exports/backstage-apme");
+  assert.equal(pluginSourceDir("aap", "aap-backend", env), "/portal/workspaces/aap/plugins/aap-backend");
+  const source = profilePaths("full", true, { PLUGIN_REPO: env.PLUGIN_REPO });
+  const imported = profilePaths("full", true, env);
+  assert.notEqual(imported.installed, source.installed);
+  assert.notEqual(imported.artifacts, source.artifacts);
+});
+
+test("Portal image exports keep APME separate and mock AAP can provide sign-in", () => {
+  const env = {
+    PLUGIN_REPO: "/portal",
+    APME_DYNAMIC_DIR: "/apme-exports",
+    NFS_PORTAL_ARTIFACT_DIR: "/portal-image",
+    AAP_MOCK: "1",
+    NFS_MOCK_AAP_SIGN_IN: "1",
+  };
+  assert.equal(pluginSourceDir("apme", "backstage-apme", env), "/apme-exports/backstage-apme");
+  assert.equal(pluginSourceDir("aap", "aap-backend", env), "/portal-image/aap-backend");
+  assert.notEqual(profilePaths("full", false, env).installed,
+    profilePaths("full", false, { ...env, NFS_PORTAL_ARTIFACT_DIR: "" }).installed);
+  assert.ok(!platformEntriesFor(env).some(({ package: location }) => location === guestAuthProviderPackage));
+});
+
 test("NFS navigation carries the fixed-header clearance in generated config", () => {
   const config = { portal: { navigation: { existing: true } } };
   configureNfsNavigation(config);
@@ -97,7 +124,7 @@ test("mock Portal and AAP settings share env-backed OAuth configuration", () => 
     ansible: { rhaap: {} },
     auth: { providers: { rhaap: { development: {}, production: {} } } },
   };
-  configureMockAap(config);
+  configureMockAap(config, {});
   assert.deepEqual(config.ansible.rhaap, {
     baseUrl: "${AAP_HOST_URL}",
     token: "${AAP_TOKEN}",
@@ -116,6 +143,15 @@ test("mock Portal and AAP settings share env-backed OAuth configuration", () => 
     OAUTH_CLIENT_ID: "${OAUTH_CLIENT_ID:-portal-local-mock}",
     OAUTH_CLIENT_SECRET: "${OAUTH_CLIENT_SECRET:-portal-local-mock-secret}",
   });
+  assert.equal(config.auth.providers.guest, undefined);
+  configureMockAap(config, { NFS_MOCK_AAP_IDENTITY: "1", AAP_MOCK_USERNAME: "LocalTester" });
+  assert.equal(config.auth.providers.guest.userEntityRef, "user:default/localtester");
+});
+
+test("mock AAP uses Compose DNS and preserves explicit alternate endpoints", () => {
+  assert.equal(mockAapInternalUrl({}), "http://aap-mock:8099");
+  assert.equal(mockAapInternalUrl({ AAP_HOST_URL: "http://host.containers.internal:8099/" }), "http://aap-mock:8099");
+  assert.equal(mockAapInternalUrl({ AAP_HOST_URL: "https://other-mock.example.test" }), "${AAP_HOST_URL}");
 });
 
 test("profile selection preserves default and PORTAL_ONLY compatibility", () => {
@@ -143,6 +179,10 @@ test("profile selection preserves default and PORTAL_ONLY compatibility", () => 
 });
 
 test("selection excludes artifacts, not merely sidebar links", () => {
+  const sourceEnv = {
+    PLUGIN_REPO: repo,
+    APME_DYNAMIC_DIR: process.env.APME_DYNAMIC_DIR,
+  };
   const legacy = fs.existsSync(
     path.join(repo, "workspaces/content-development/plugins/portal-scaffolder/package.json")
   );
@@ -179,20 +219,16 @@ test("selection excludes artifacts, not merely sidebar links", () => {
     assert.equal(names.includes("backstage-apme"), profile === "full");
     assert.ok(!names.includes("portal-extension-api"));
     assert.ok(!names.includes("portal-extension-host"));
-    for (const [workspace, name] of selectPlugins(profile))
+    for (const [workspace, name] of selectPlugins(profile)) {
+      const source = pluginSourceDir(workspace, name, sourceEnv);
+      const manifest = workspace === "apme" && sourceEnv.APME_DYNAMIC_DIR
+        ? path.join(source, "dist-dynamic", "package.json")
+        : path.join(source, "package.json");
       assert.ok(
-        fs.existsSync(
-          path.join(
-            repo,
-            "workspaces",
-            workspace,
-            "plugins",
-            name,
-            "package.json"
-          )
-        ),
-        `Selected plugin must exist in the current checkout: ${workspace}/${name}`
+        fs.existsSync(manifest),
+        `Selected plugin must exist at ${manifest}`
       );
+    }
   }
 });
 
@@ -391,15 +427,17 @@ const scenarios = ["full", "scaffolder", "core"].flatMap((profile) =>
   [true, false].map((mockAap) => ({ profile, mockAap }))
 );
 scenarios.push(
+  { profile: "full", mockAap: true, mockAapSignIn: true },
   { profile: "full", mockAap: true, authoringLayout: "retired" },
   { profile: "full", mockAap: true, authoringLayout: "coexisting" },
   { profile: "scaffolder", mockAap: true, authoringLayout: "coexisting" }
 );
-for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
+for (const { profile, mockAap, mockAapSignIn = false, authoringLayout = "legacy" } of scenarios) {
   const retiredScaffolder = authoringLayout === "retired";
   const hasContentDevelopment = authoringLayout !== "legacy";
+  const guestSignIn = mockAap && !mockAapSignIn;
   test(`generated ${profile} ${
-    mockAap ? "mock" : "real-AAP"
+    mockAapSignIn ? "mock-AAP sign-in" : mockAap ? "mock" : "real-AAP"
   } workspace/packed configuration matches the selected exports (${authoringLayout})`, (t) => {
     const temporary = fs.mkdtempSync(
       path.join(os.tmpdir(), "portal-composition-test-")
@@ -444,6 +482,7 @@ for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
         "PORTAL_PROFILE=" + profile,
         "PORTAL_ONLY=0",
         "AAP_MOCK=" + (mockAap ? "1" : "0"),
+        "NFS_MOCK_AAP_SIGN_IN=" + (mockAapSignIn ? "1" : "0"),
         "AAP_HOST_URL=http://host.containers.internal:8099",
         "AAP_PUBLIC_URL=http://localhost:8099",
         "AAP_TOKEN=local-mock-token",
@@ -571,6 +610,8 @@ for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
       ...process.env,
       PLUGIN_REPO: fixtureRepo,
       PLUGIN_REF: "",
+      APME_DYNAMIC_DIR: "",
+      NFS_PORTAL_ARTIFACT_DIR: "",
       PORTAL_PROFILE: profile,
       PORTAL_ONLY: "0",
       PORTAL_EXTRA_PLUGINS: "",
@@ -578,6 +619,7 @@ for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
       APME_NETWORK: mockAap ? "" : "test-apme-network",
       NFS_PACKAGE_MODE: "workspace",
       AAP_MOCK: mockAap ? "1" : "0",
+      NFS_MOCK_AAP_SIGN_IN: mockAapSignIn ? "1" : "0",
       COMPOSE_PROFILES: "mock,stale-profile",
       TEST_EXPECTED_PROFILES: mockAap ? "mock" : "",
       OAUTH_CLIENT_SECRET: "must-not-be-inlined",
@@ -654,16 +696,19 @@ for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
     assert.equal(
       config.auth.providers.guest !== null &&
         config.auth.providers.guest !== undefined,
-      mockAap,
-      "Guest sign-in must only be configured for mock AAP"
+      guestSignIn,
+      "Guest sign-in must only be configured for the Guest mock profile"
     );
     assert.equal(
       dynamicPlugins.plugins.some(
         (plugin) => plugin.package === guestAuthProviderPackage
       ),
-      mockAap,
-      "Guest auth backend package must only be installed for mock AAP"
+      guestSignIn,
+      "Guest auth backend package must only be installed for the Guest mock profile"
     );
+    assert.deepEqual(config.app.extensions.slice(0, 2), guestSignIn
+      ? [{ "sign-in-page:app": true }, { "sign-in-page:app/rhaap": false }]
+      : [{ "sign-in-page:app/rhaap": true }, { "sign-in-page:app": false }]);
     for (const entry of [
       { "gh-component:global-header/self-service-button": false },
       { "gh-menu-item:global-header/logout": mockAap },
@@ -807,9 +852,7 @@ for (const { profile, mockAap, authoringLayout = "legacy" } of scenarios) {
       AAP_PUBLIC_URL: mockAap
         ? "${AAP_PUBLIC_URL:-http://localhost:8099}"
         : "${AAP_PUBLIC_URL}",
-      AAP_HOST_URL: mockAap
-        ? "${AAP_HOST_URL:-http://host.containers.internal:8099}"
-        : "${AAP_HOST_URL}",
+      AAP_HOST_URL: mockAap ? "http://aap-mock:8099" : "${AAP_HOST_URL}",
       AAP_TOKEN: mockAap
         ? "${AAP_TOKEN:-local-mock-token}"
         : "${AAP_TOKEN}",

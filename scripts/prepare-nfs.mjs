@@ -8,12 +8,15 @@ import {
   profilePaths,
   platformEntriesFor,
   usesAapMock,
+  usesGuestSignIn,
   requiresApme,
   verifyPluginRef,
+  pluginSourceDir,
 } from "./nfs-composition.mjs";
 import {
   configureMockAap,
   configureNfsNavigation,
+  mockAapInternalUrl,
   mockAapServiceEnvironment,
 } from "./nfs-config.mjs";
 
@@ -21,6 +24,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = process.env.PLUGIN_REPO;
 const packedMode = process.env.NFS_PACKAGE_MODE === "packed";
 const mockAap = usesAapMock();
+const guestSignIn = usesGuestSignIn();
 const platformEntries = platformEntriesFor();
 if (!repo || !fs.existsSync(path.join(repo, "workspaces")))
   throw new Error(
@@ -33,6 +37,15 @@ export const plugins = deploymentPlugins();
 const source = verifyPluginRef();
 const paths = profilePaths(profile, packedMode);
 const withApme = requiresApme(plugins);
+const portalImage = process.env.NFS_PORTAL_ARTIFACT_DIR
+  ? JSON.parse(fs.readFileSync(path.join(process.env.NFS_PORTAL_ARTIFACT_DIR, "source.json"), "utf8"))
+  : undefined;
+const apmeSource = withApme && process.env.APME_DYNAMIC_DIR
+  ? JSON.parse(fs.readFileSync(path.join(process.env.APME_DYNAMIC_DIR, "source.json"), "utf8"))
+  : undefined;
+if (apmeSource && source && apmeSource.portalCommit !== source.commit) {
+  throw new Error(`The APME exports were built against Portal ${apmeSource.portalCommit}; rebuild them against ${source.commit}.`);
+}
 const apmeNetwork = withApme ? process.env.APME_NETWORK : undefined;
 const dump = (value) => yaml.dump(value, { lineWidth: -1, noRefs: true });
 const save = (relative, value) =>
@@ -73,16 +86,17 @@ if (mockAap) {
   config.catalog.providers.rhaap.development.multiOrgEnabled = false;
 } else {
   // Keep real credentials as environment references and retain organization policy.
-  // Null masks the Guest provider inherited from rhdh-local's base config.
-  config.auth.providers.guest = null;
   for (const provider of Object.values(config.auth.providers.rhaap)) {
     provider.tokenHost ??= "${AAP_HOST_URL}";
   }
 }
+// Null masks the Guest provider inherited from rhdh-local's base config.
+if (!guestSignIn) config.auth.providers.guest = null;
 config.app.extensions = [
-  // Mock mode uses Guest for a local Backstage identity; real AAP keeps its sign-in page.
-  { "sign-in-page:app": mockAap },
-  { "sign-in-page:app/rhaap": !mockAap },
+  // Backstage checks the first sign-in attachment when deciding to require login.
+  ...(guestSignIn
+    ? [{ "sign-in-page:app": true }, { "sign-in-page:app/rhaap": false }]
+    : [{ "sign-in-page:app/rhaap": true }, { "sign-in-page:app": false }]),
   { "nav-content:app/sidebar": false },
   { "nav-content:app/portal": true },
   { "sub-page:automation-content/images": true },
@@ -120,12 +134,15 @@ config.portal = {
 };
 // Filter navigation only: preserve platform APIs and direct compatibility routes.
 configureNfsNavigation(config);
+if (portalImage && !plugins.some(([, name]) => name === "backstage-rhaap")) {
+  config.portal.navigation.items = config.portal.navigation.items.filter(({ id }) => id !== "ansible");
+}
 // EE lifecycle operations must use the owner of the split catalog provider.
 config.ansible.ee = {
   ...config.ansible.ee,
   catalogProviderId: "content-management.execution-environments",
 };
-// Real AAP needs caller-specific Controller access; mock mode uses Guest.
+// Enforce caller-specific Controller access with real AAP.
 config.ansible.rhaap.enforceTemplateAccess = !mockAap;
 config.permission.rbac.pluginsWithPermission = [
   ...new Set([
@@ -152,16 +169,22 @@ fs.writeFileSync(
       profile,
       expectedRef: source?.ref ?? null,
       commit: source?.commit ?? null,
+      ...(portalImage ? { portalImage } : {}),
+      ...(apmeSource ? { apme: apmeSource } : {}),
     },
     null,
     2
   )}\n`
 );
 save(paths.config, config);
-const mounts = plugins.map(
-  ([workspace, name]) =>
-    `\${PLUGIN_REPO}/workspaces/${workspace}/plugins/${name}/dist-dynamic:/opt/app-root/src/local-plugins/portal-nfs/${name}:ro,z`
-);
+const mounts = plugins.map(([workspace, name]) => {
+  const source = workspace === "apme" && process.env.APME_DYNAMIC_DIR
+    ? `\${APME_DYNAMIC_DIR}/${name}`
+    : workspace !== "apme" && process.env.NFS_PORTAL_ARTIFACT_DIR
+      ? `\${NFS_PORTAL_ARTIFACT_DIR}/${name}`
+      : `\${PLUGIN_REPO}/workspaces/${workspace}/plugins/${name}`;
+  return `${source}/dist-dynamic:/opt/app-root/src/local-plugins/portal-nfs/${name}:ro,z`;
+});
 // Distinct installation roots prevent omitted plugins surviving a profile change.
 const installed = `./${paths.installed}`;
 const services = {
@@ -181,7 +204,7 @@ const services = {
       }:/opt/app-root/src/configs/dynamic-plugins/dynamic-plugins.override.yaml:ro,z`,
       ...(packedMode
         ? [
-            "../local-plugins/portal-nfs:/opt/app-root/src/local-plugins/portal:ro,z",
+            `../${paths.artifacts}:/opt/app-root/src/local-plugins/portal:ro,z`,
           ]
         : mounts),
     ],
@@ -198,9 +221,7 @@ const services = {
       AAP_PUBLIC_URL: mockAap
         ? "${AAP_PUBLIC_URL:-http://localhost:8099}"
         : "${AAP_PUBLIC_URL}",
-      AAP_HOST_URL: mockAap
-        ? "${AAP_HOST_URL:-http://host.containers.internal:8099}"
-        : "${AAP_HOST_URL}",
+      AAP_HOST_URL: mockAap ? mockAapInternalUrl() : "${AAP_HOST_URL}",
       AAP_TOKEN: mockAap ? "${AAP_TOKEN:-local-mock-token}" : "${AAP_TOKEN}",
       OAUTH_CLIENT_ID: mockAap
         ? "${OAUTH_CLIENT_ID:-portal-local-mock}"
@@ -244,11 +265,7 @@ const packed = entries.map((entry) => {
   const pkg = JSON.parse(
     fs.readFileSync(
       path.join(
-        repo,
-        "workspaces",
-        workspace,
-        "plugins",
-        name,
+        pluginSourceDir(workspace, name),
         "dist-dynamic/package.json"
       )
     )
@@ -274,8 +291,8 @@ const marker = path.join(
 if (!fs.existsSync(marker)) fs.writeFileSync(marker, "{}\n");
 if (withApme) {
   const template = path.join(
-    repo,
-    "workspaces/apme/plugins/backstage-apme/templates/apme-register-git-repository"
+    pluginSourceDir("apme", "backstage-apme"),
+    "templates/apme-register-git-repository"
   );
   fs.cpSync(
     template,

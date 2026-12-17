@@ -9,12 +9,13 @@ import {
   profilePaths,
   platformEntriesFor,
   guestAuthProviderPackage,
-  usesAapMock,
+  usesGuestSignIn,
+  pluginSourceDir,
 } from "./nfs-composition.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = process.env.PLUGIN_REPO;
 if (!repo) throw new Error("PLUGIN_REPO required");
-const yaml = createRequire(path.join(repo, "package.json"))("js-yaml");
+const yaml = createRequire(path.resolve(repo, "package.json"))("js-yaml");
 const profile = resolveProfile();
 const selected = deploymentPlugins();
 const platformEntries = platformEntriesFor();
@@ -40,7 +41,7 @@ assert.deepEqual(
 );
 assert.ok(
   dev.plugins.some((plugin) => plugin.package === guestAuthProviderPackage) ===
-    usesAapMock(),
+    usesGuestSignIn(),
   "Guest auth provider must only be installed for mock AAP sign-in"
 );
 assert.equal(
@@ -60,11 +61,7 @@ for (const [index, [workspace, name]] of selected.entries()) {
   const pkg = JSON.parse(
     fs.readFileSync(
       path.join(
-        repo,
-        "workspaces",
-        workspace,
-        "plugins",
-        name,
+        pluginSourceDir(workspace, name),
         "dist-dynamic/package.json"
       ),
       "utf8"

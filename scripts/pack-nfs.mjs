@@ -7,16 +7,18 @@ import {
   resolveProfile,
   profilePaths,
   deploymentPlugins,
+  pluginSourceDir,
 } from "./nfs-composition.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = process.env.PLUGIN_REPO;
 if (!repo) throw new Error("PLUGIN_REPO required");
-const yaml = createRequire(path.join(repo, "package.json"))("js-yaml");
+const yaml = createRequire(path.resolve(repo, "package.json"))("js-yaml");
+const paths = profilePaths(resolveProfile());
 const dev = yaml.load(
-  fs.readFileSync(path.join(root, profilePaths(resolveProfile()).dev), "utf8")
+  fs.readFileSync(path.join(root, paths.dev), "utf8")
 );
-const destination = path.join(root, "local-plugins/portal-nfs");
+const destination = path.join(root, paths.artifacts);
 fs.mkdirSync(destination, { recursive: true });
 for (const entry of dev.plugins) {
   if (!entry.package.startsWith("./local-plugins/portal-nfs/")) continue;
@@ -25,11 +27,7 @@ for (const entry of dev.plugins) {
   if (!selected)
     throw new Error(`Plugin is not in the selected composition: ${name}`);
   const source = path.join(
-    repo,
-    "workspaces",
-    selected[0],
-    "plugins",
-    name,
+    pluginSourceDir(...selected),
     "dist-dynamic"
   );
   if (!fs.existsSync(path.join(source, "package.json")))

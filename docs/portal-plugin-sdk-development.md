@@ -86,7 +86,68 @@ Testing local source exports is separate from testing a staged plugin artifact
 image. Once that image is available, record its exact digest and verify that
 artifact separately before using the result as installer release evidence.
 
+### Testing current Portal with APME-owned plugins
+
+With sibling `ansible-backstage-plugins` and `apme` checkouts, select your APME
+branch and run `./scripts/build-test-apme.sh` from Automation Portal Local.
+It reuses the prebuilt `2.4.0-beta.1` Portal plugins from Quay and builds the APME
+exports against the local Portal SDK. It also rebuilds Automation Content with
+the repository overview changes from the APME adoption patch. If the image is
+absent, authenticate with `podman login quay.io` using an account with pull
+access. The script checks the
+APME frontend, Gateway and mock AAP sign-in redirect, then saves the tested paths
+in `.env`. Use `--fresh` to rebuild the local APME engine as well.
+
+Choose **Sign in using Ansible Automation Platform** and use the mock AAP
+account (`user` / `password` by default). Open a test repository and select
+**Start Scan**.
+
+To build Portal itself from source as well, clear `NFS_PORTAL_ARTIFACT_DIR`
+and follow these steps:
+
+Install Portal's locked Yarn dependencies and APME's locked npm dependencies.
+Use the Node version in each repo's `package.json`. Build APME's local Portal
+tarballs against the current installed Portal checkout. From the APME repo, run
+`APME_PORTAL_CHECKOUT="$portal_checkout" tox -e portal-pack-smoke`.
+
+Create an isolated Portal checkout at the same commit and set
+`portal_cutover_checkout` to its absolute path. Follow the APME adapter guide's
+local adoption steps to generate and apply the patch with version
+`0.0.0-portal`, then remove `workspaces/apme` in that isolated checkout. From
+Automation Portal Local, stage and export the installed adapters:
+
+```bash
+node scripts/stage-apme-nfs.mjs "$portal_cutover_checkout" "$apme_checkout" \
+  "$apme_checkout/dist/portal-packages"
+(cd "$portal_cutover_checkout" && corepack yarn install)
+node scripts/export-apme-nfs.mjs "$portal_cutover_checkout" "$apme_checkout"
+```
+
+Start the `full` profile with the current Portal source and the three exports.
+`APME_REPO` points to the engine checkout used for the local Gateway.
+
+```bash
+make nfs-dev AAP_MOCK=1 PORTAL_ONLY=0 PORTAL_PROFILE=full \
+  NFS_MOCK_AAP_IDENTITY=1 \
+  PLUGIN_REPO="$portal_checkout" \
+  PLUGIN_REF="$portal_commit" \
+  APME_DYNAMIC_DIR="$portal_cutover_checkout/workspaces/apme-adapters/plugins" \
+  APME_REPO="$apme_checkout" NFS_PACKAGE_MODE=packed
+```
+
+Set `portal_commit` to the full Portal source SHA. `APME_DYNAMIC_DIR` supplies
+the APME frontend, catalog module, Scaffolder module, and registration template
+in both workspace and packed modes. The generated source record under
+`local-plugins/portal-nfs/` includes both revisions. In mock mode,
+`NFS_MOCK_AAP_IDENTITY=1` makes **Guest → Enter** use the mock account's catalog
+identity so Portal can resolve its Default organization when registering
+repositories. Use **Git repositories** to add a repository and open its
+**Quality** view.
+
 ## Connecting RHDH to a local APME pod
+
+With mock AAP, RHDH reaches the controller at `http://aap-mock:8099` over the
+Compose network. The browser uses `AAP_PUBLIC_URL` for the mock sign-in page.
 
 If RHDH cannot reach the local gateway through `host.containers.internal`,
 attach it to the existing APME Podman network. Start APME first and inspect
@@ -345,6 +406,9 @@ removes installed plugins. Keep all selected exports current after SDK changes.
    ```bash
    PLUGIN_REPO=/path/to/plugin-repository node --test scripts/nfs-composition.test.mjs
    ```
+
+   For a Portal checkout using the separately built APME adapters, also set
+   `APME_DYNAMIC_DIR` to the adapter export directory.
 
    These tests do not replace live RHDH or real-AAP acceptance.
 

@@ -138,6 +138,7 @@ nfs_setup_load_env_file
 for NFS_SETUP_OVERRIDE_KEY in AAP_MOCK PORTAL_ONLY PORTAL_PROFILE \
   PORTAL_EXTRA_PLUGINS APME_BASE_URL APME_NETWORK PLUGIN_REPO APME_REPO \
   NFS_PACKAGE_MODE NFS_PREPARE_ONLY SKIP_EXPORT EXPORT_PLUGINS PLUGIN_REF \
+  APME_DYNAMIC_DIR NFS_PORTAL_ARTIFACT_DIR NFS_MOCK_AAP_IDENTITY NFS_MOCK_AAP_SIGN_IN \
   NFS_RHDH_IMAGE FRESH; do
   nfs_setup_apply_make_override "$NFS_SETUP_OVERRIDE_KEY"
 done
@@ -154,6 +155,17 @@ NFS_SETUP_PREPARE_ONLY="${NFS_PREPARE_ONLY:-0}"
 NFS_SETUP_PLUGIN_DEFAULT="${PLUGIN_REPO:-$HOME/github/ansible-backstage-plugins}"
 PLUGIN_REPO="$(nfs_setup_detect_repo "${PLUGIN_REPO:-}" "$NFS_SETUP_PLUGIN_DEFAULT" PLUGIN_REPO "Plugin source")"
 export PLUGIN_REPO
+if [ -n "${NFS_PORTAL_ARTIFACT_DIR:-}" ]; then
+  NFS_PORTAL_ARTIFACT_DIR="$(nfs_setup_absolute_env_path "$NFS_PORTAL_ARTIFACT_DIR")" || \
+    nfs_setup_error "NFS_PORTAL_ARTIFACT_DIR must point to extracted Portal plugins."
+  export NFS_PORTAL_ARTIFACT_DIR
+  export SKIP_EXPORT=1
+fi
+if [ -n "${APME_DYNAMIC_DIR:-}" ]; then
+  APME_DYNAMIC_DIR="$(nfs_setup_absolute_env_path "$APME_DYNAMIC_DIR")" || \
+    nfs_setup_error "APME_DYNAMIC_DIR must point to an existing APME export directory."
+  export APME_DYNAMIC_DIR
+fi
 
 if [ "$(uname -s)" = Darwin ]; then
   NFS_SETUP_NEEDS_BREW=0
