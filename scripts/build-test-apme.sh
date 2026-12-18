@@ -83,12 +83,19 @@ echo "Building APME $apme_commit against the Portal SDK at $portal_commit"
 )
 
 git -C "$portal" worktree add --detach "$cutover" "$portal_commit"
-patch="$artifacts/portal-adoption.patch"
-node "$apme/frontend/portal/scripts/prepare-adoption.mjs" \
-  --portal-checkout "$cutover" --version "$version" \
-  --artifacts "$artifacts" --output "$patch"
-git -C "$cutover" apply "$patch"
-git -C "$cutover" rm -rq -- workspaces/apme
+if git -C "$cutover" cat-file -e "$portal_commit:workspaces/apme" 2>/dev/null; then
+  patch="$artifacts/portal-adoption.patch"
+  node "$apme/frontend/portal/scripts/prepare-adoption.mjs" \
+    --portal-checkout "$cutover" --version "$version" \
+    --artifacts "$artifacts" --output "$patch"
+  git -C "$cutover" apply "$patch"
+  git -C "$cutover" rm -rq -- workspaces/apme
+else
+  overview_patch="$apme/frontend/portal/patches/repository-overview.patch"
+  if ! git -C "$cutover" apply --reverse --check "$overview_patch" 2>/dev/null; then
+    git -C "$cutover" apply "$overview_patch"
+  fi
+fi
 
 cd "$portal_local"
 node scripts/stage-apme-nfs.mjs "$cutover" "$apme" "$artifacts"
@@ -159,4 +166,4 @@ NODE
 
 echo 'Saved the tested build for future Portal restarts.'
 echo 'Open http://localhost:7007/self-service/repositories and sign in with mock AAP.'
-echo 'Open a test repository, select Overview → Start Scan, and check Quality and Dependencies.'
+echo 'Open a test repository, select Overview → Start Scan, and check Scan history and Dependencies.'

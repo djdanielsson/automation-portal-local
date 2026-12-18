@@ -17,13 +17,11 @@ const writeJson = (file, data) =>
   writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 const { version } = readJson(path.join(output, "source.json"));
 const sourceRequire = createRequire(path.join(apme, "package.json"));
-const backendRequire = createRequire(
-  path.join(portal, "workspaces/portal-core/packages/backend/package.json"),
-);
 const { build } = sourceRequire("esbuild");
 const { loadConfigSchema } = sourceRequire("@backstage/config-loader");
 
 const frontend = path.join(output, "backstage-apme");
+const adapterRequire = createRequire(path.join(frontend, "package.json"));
 execFileSync("corepack", ["yarn", "tsc", "--pretty", "false"], {
   cwd: portal,
   stdio: "inherit",
@@ -63,7 +61,7 @@ for (const [entry, directory] of [
   // Keep the host's Backstage services shared and embed the selected Portal SDK implementation.
   await build({
     entryPoints: [
-      backendRequire.resolve(`@apme/portal-plugin-backend/${entry}`),
+      adapterRequire.resolve(`@apme/portal-plugin-backend/${entry}`),
     ],
     outfile: path.join(dist, "index.cjs"),
     bundle: true,

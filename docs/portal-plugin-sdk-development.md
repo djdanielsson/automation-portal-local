@@ -92,7 +92,7 @@ With sibling `ansible-backstage-plugins` and `apme` checkouts, select your APME
 branch and run `./scripts/build-test-apme.sh` from Automation Portal Local.
 It reuses the prebuilt `2.4.0-beta.1` Portal plugins from Quay and builds the APME
 exports against the local Portal SDK. It also rebuilds Automation Content with
-the repository overview changes from the APME adoption patch. If the image is
+the APME repository overview patch. If the image is
 absent, authenticate with `podman login quay.io` using an account with pull
 access. The script checks the
 APME frontend, Gateway and mock AAP sign-in redirect, then saves the tested paths
@@ -111,10 +111,12 @@ tarballs against the current installed Portal checkout. From the APME repo, run
 `APME_PORTAL_CHECKOUT="$portal_checkout" tox -e portal-pack-smoke`.
 
 Create an isolated Portal checkout at the same commit and set
-`portal_cutover_checkout` to its absolute path. Follow the APME adapter guide's
-local adoption steps to generate and apply the patch with version
-`0.0.0-portal`, then remove `workspaces/apme` in that isolated checkout. From
-Automation Portal Local, stage and export the installed adapters:
+`portal_cutover_checkout` to its absolute path. Apply
+`frontend/portal/patches/repository-overview.patch` from APME to that checkout
+if the overview changes are absent. For older Portal checkouts that still
+include `workspaces/apme`, follow the APME adapter guide's local adoption steps
+with version `0.0.0-portal` and remove that workspace in the isolated checkout.
+From Automation Portal Local, stage and export the adapters:
 
 ```bash
 node scripts/stage-apme-nfs.mjs "$portal_cutover_checkout" "$apme_checkout" \

@@ -30,17 +30,7 @@ const workspace = "workspaces/apme-adapters";
 const output = path.join(portal, workspace, "plugins");
 const manifestFile = path.join(portal, "package.json");
 const manifest = readJson(manifestFile);
-const app = readJson(
-  path.join(portal, "workspaces/portal-core/packages/app/package.json"),
-);
-const backend = readJson(
-  path.join(portal, "workspaces/portal-core/packages/backend/package.json"),
-);
-if (
-  existsSync(path.join(portal, "workspaces/apme")) ||
-  !app.dependencies["@apme/portal-plugin"] ||
-  !backend.dependencies["@apme/portal-plugin-backend"]
-) {
+if (existsSync(path.join(portal, "workspaces/apme"))) {
   throw new Error(
     "Apply the APME adoption patch and remove workspaces/apme in an isolated Portal checkout first.",
   );
@@ -50,9 +40,10 @@ const release = readJson(path.join(artifacts, "manifest.json"));
 const version = release.version;
 const portalCommit = revision(portal);
 const frontendPackage = "@apme/portal-plugin";
+const backendPackage = "@apme/portal-plugin-backend";
 const adapterDependencies = new Map([
-  [frontendPackage, app.dependencies[frontendPackage]],
-  ["@apme/portal-plugin-backend", backend.dependencies["@apme/portal-plugin-backend"]],
+  [frontendPackage, null],
+  [backendPackage, null],
 ]);
 if (
   release.dependencyMode !== "local-verification" ||
@@ -60,7 +51,7 @@ if (
   release.commit !== revision(apme)
 ) {
   throw new Error(
-    "Build the local APME Portal tarballs with portal-pack-smoke first.",
+    "Build the local APME Portal tarballs with portal-pack -- --local first.",
   );
 }
 for (const artifact of release.artifacts) {
@@ -69,9 +60,6 @@ for (const artifact of release.artifacts) {
   if (sha256 !== artifact.sha256)
     throw new Error(`APME archive checksum mismatch: ${artifact.file}`);
   if (adapterDependencies.has(artifact.name)) {
-    if (adapterDependencies.get(artifact.name) !== `file:${file}`) {
-      throw new Error(`The cutover checkout must import ${file}.`);
-    }
     const build = JSON.parse(
       execFileSync("tar", ["-xOf", file, "package/dist/build.json"], {
         encoding: "utf8",
@@ -82,10 +70,12 @@ for (const artifact of release.artifacts) {
         `Build ${artifact.file} against Portal ${portalCommit} before importing it.`,
       );
     }
-    adapterDependencies.delete(artifact.name);
+    adapterDependencies.set(artifact.name, `file:${file}`);
   }
 }
-if (adapterDependencies.size) throw new Error("Both APME Portal adapters are required.");
+if (!adapterDependencies.get(frontendPackage) || !adapterDependencies.get(backendPackage)) {
+  throw new Error("Both APME Portal adapters are required.");
+}
 
 const frontend = path.join(output, "backstage-apme");
 mkdirSync(path.join(frontend, "src"), { recursive: true });
@@ -99,7 +89,8 @@ writeJson(path.join(frontend, "package.json"), {
   exports: { ".": "./src/index.ts", "./alpha": "./src/alpha.ts" },
   files: ["dist"],
   configSchema: "config.d.ts",
-  dependencies: { [frontendPackage]: app.dependencies[frontendPackage] },
+  dependencies: { [frontendPackage]: adapterDependencies.get(frontendPackage) },
+  devDependencies: { [backendPackage]: adapterDependencies.get(backendPackage) },
   peerDependencies: {
     "@ansible/portal-extension-api": "workspace:^",
     "@ansible/portal-extension-host": "workspace:^",
